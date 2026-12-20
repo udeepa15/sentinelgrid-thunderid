@@ -1,0 +1,46 @@
+services:
+  thunderid:
+    image: ghcr.io/thunder-id/thunderid-quick-start:latest
+    container_name: sentinelgrid-thunderid
+    ports:
+      - "8090:8090"
+    environment:
+      - THUNDERID_PORT=8090
+      - THUNDERID_ISSUER=${THUNDERID_ISSUER:-http://localhost:8090}
+      - THUNDERID_BOOTSTRAP_CONFIG=/etc/thunderid/resources.yaml
+    volumes:
+      - ./thunderid-config/resources.yaml:/etc/thunderid/resources.yaml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8090/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - sentinelgrid-net
+
+  gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    container_name: sentinelgrid-gateway
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - GATEWAY_PORT=8080
+      - GATEWAY_BASE_URL=${GATEWAY_BASE_URL:-http://localhost:8080}
+      - THUNDERID_BASE_URL=${THUNDERID_BASE_URL:-http://thunderid:8090}
+      - THUNDERID_ISSUER=${THUNDERID_ISSUER:-http://localhost:8090}
+      - THUNDERID_AUDIENCE=${THUNDERID_AUDIENCE:-actuator-gateway}
+      - AUTH_ENFORCE=${AUTH_ENFORCE:-false}
+      - ESP32_ACTUATOR_URL=${ESP32_ACTUATOR_URL:-http://192.168.1.51:80}
+    depends_on:
+      - thunderid
+    networks:
+      - sentinelgrid-net
+
+networks:
+  sentinelgrid-net:
+    driver: bridge

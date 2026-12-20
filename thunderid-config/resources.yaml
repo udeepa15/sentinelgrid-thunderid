@@ -1,0 +1,108 @@
+# Declarative ThunderID GitOps Bootstrap Template for SentinelGrid
+# Defines OAuth2/OIDC clients, resource server, scopes, and AuthZEN access policies.
+apiVersion: thunderid.io/v1alpha1
+kind: ResourceBundle
+metadata:
+  name: sentinelgrid-zero-trust-swarm
+  labels:
+    project: sentinelgrid
+    phase: "1-2"
+
+spec:
+  # ---------------------------------------------------------------------------
+  # Protected Resource Server (MCP + A2A Gateway)
+  # ---------------------------------------------------------------------------
+  resourceServers:
+    - id: actuator-gateway
+      name: SentinelGrid Actuator MCP Gateway
+      identifier: actuator-gateway
+      metadataEndpoint: http://localhost:8080/.well-known/oauth-protected-resource
+      requireDPoP: true
+      signingAlgorithms:
+        - ES256
+        - RS256
+      scopes:
+        - name: rack:telemetry:read
+          description: Read rack temperature, humidity, and current draw telemetry.
+        - name: rack:cooling:start
+          description: Activate auxiliary cooling fans on the rack actuator node.
+        - name: rack:power:cut
+          description: Emergency rack power cut (requires HITL approval via AuthZEN).
+        - name: rack:hitl:decide
+          description: Approve or deny pending high-risk physical actuation requests.
+
+  # ---------------------------------------------------------------------------
+  # Workload & Hardware Clients
+  # ---------------------------------------------------------------------------
+  clients:
+    - clientId: observer-agent
+      name: ESP32 Observer ReAct Agent
+      type: workload
+      grantTypes:
+        - client_credentials
+        - urn:ietf:params:oauth:grant-type:token-exchange
+      tokenEndpointAuthMethod: private_key_jwt
+      dpopBoundAccessTokens: true
+      allowedAudiences:
+        - actuator-gateway
+      allowedScopes:
+        - rack:telemetry:read
+        - rack:cooling:start
+        - rack:power:cut
+
+    - clientId: hitl-switch
+      name: ESP32 Human-in-the-Loop Hardware Switch
+      type: device_switch
+      grantTypes:
+        - client_credentials
+      tokenEndpointAuthMethod: client_secret_basic
+      dpopBoundAccessTokens: true
+      allowedAudiences:
+        - actuator-gateway
+      allowedScopes:
+        - rack:telemetry:read
+        - rack:hitl:decide
+
+  # ---------------------------------------------------------------------------
+  # AuthZEN Authorization Policies (Evaluated via POST /access/v1/evaluation)
+  # ---------------------------------------------------------------------------
+  authzenPolicies:
+    - id: allow-observer-telemetry-and-cooling
+      description: Allow DPoP-bound observer-agent to read telemetry and trigger cooling.
+      effect: permit
+      subjects:
+        clients: ["observer-agent"]
+      actions:
+        - "rack:telemetry:read"
+        - "rack:cooling:start"
+      resources:
+        types: ["mcp_tool"]
+      conditions:
+        requireDPoPThumbprintMatch: true
+
+    - id: gate-emergency-power-cut
+      description: >-
+        Permit observer-agent to request rack:power:cut only when rack temperature
+        exceeds threshold; execution remains gated by HITL hardware approval store.
+      effect: permit
+      subjects:
+        clients: ["observer-agent"]
+      actions:
+        - "rack:power:cut"
+      resources:
+        types: ["mcp_tool"]
+      conditions:
+        requireDPoPThumbprintMatch: true
+        requireStepUpHITL: true
+
+    - id: allow-hitl-hardware-decision
+      description: Allow only the dedicated physical HITL switch client to approve or deny cuts.
+      effect: permit
+      subjects:
+        clients: ["hitl-switch"]
+      actions:
+        - "rack:hitl:decide"
+      resources:
+        types: ["hitl_request"]
+      conditions:
+        requireDPoPThumbprintMatch: true
